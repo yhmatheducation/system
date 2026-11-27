@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>宥勳數學</title>
+<base target="_top">
+<style>
+  :root{--ink:#111111;--mute:#6b6560;--line:#eadfd5;--main:#ff7a00;--bg:#fff8f1}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.6 system-ui,"Noto Sans TC",sans-serif;color:var(--ink);background:var(--bg)}
+  header{background:var(--main);color:var(--ink);border-bottom:4px solid var(--ink);padding:12px 16px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  header b{margin-right:auto}
+  header b{font-size:20px}
+  header button{background:var(--ink);border-color:var(--ink);color:#fff}
+  nav{display:flex;gap:4px;padding:8px 16px;background:#fff;border-bottom:1px solid var(--line);overflow-x:auto}
+  nav button{border:0;white-space:nowrap}
+  nav button.on{background:var(--ink);color:var(--main);font-weight:600}
+  main{max-width:960px;margin:0 auto;padding:16px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+  label{display:block;font-size:13px;color:var(--mute);margin-top:8px}
+  input,select,textarea{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;font:inherit;background:#fff}
+  input[type=checkbox]{width:auto}
+  textarea{min-height:80px}
+  button{padding:7px 14px;border:1px solid var(--line);border-radius:6px;background:#fff;font:inherit;cursor:pointer}
+  button.primary{background:var(--main);border-color:var(--main);color:var(--ink);font-weight:600}
+  th{border-bottom:2px solid var(--ink)}
+  input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid var(--main);outline-offset:1px}
+  button:disabled{opacity:.5;cursor:default}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+  .mute{color:var(--mute);font-size:13px}
+  .pre{white-space:pre-wrap;margin:4px 0}
+  .scroll{overflow-x:auto}
+  table{width:100%;border-collapse:collapse}
+  th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
+  #msg{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:8px;display:none;z-index:9;max-width:90%}
+  .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center}
+  .cal button{padding:4px 0;min-height:56px;font-size:13px;line-height:1.3;display:flex;flex-direction:column;align-items:center}
+  .cal button span{font-size:11px;background:var(--main);border-radius:3px;padding:0 2px;margin-top:2px}
+  .cal button.today{border:2px solid var(--main)}
+  .cal button.sel{background:var(--ink);color:#fff}
+  .cal button.sel span{color:var(--ink)}
+  a.btn{padding:7px 14px;border:1px solid var(--line);border-radius:6px;color:var(--ink);text-decoration:none}
+  #login{max-width:340px;margin:10vh auto;border-top:8px solid var(--main)}
+  #login h2{margin:4px 0 0}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="msg" role="status"></div>
+<script>
+let token = '', S = null, tab = '', month = '', day = '';
+try { token = sessionStorage.getItem('t') || ''; } catch (e) {}
+
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ROLE = {admin:'系統管理員', teacher:'教師', student:'學生', parent:'家長'};
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+
+function setToken(t) { token = t; try { t ? sessionStorage.setItem('t', t) : sessionStorage.removeItem('t'); } catch (e) {} }
+function toast(text) { const m = $('#msg'); m.textContent = text; m.style.display = 'block'; clearTimeout(m._t); m._t = setTimeout(() => m.style.display = 'none', 4000); }
+
+function call(action, data) {
+  return new Promise((resolve, reject) => {
+    google.script.run
+      .withSuccessHandler(resolve)
+      .withFailureHandler(err => {
+        const text = String(err.message || err).replace(/^Error:\s*/, '');
+        if (text.includes('SESSION_EXPIRED')) { setToken(''); showLogin(); toast('請重新登入'); }
+        else toast(text);
+        reject(err);
+      })
+      .api(action, token, data || {});
+  });
+}
+/** 執行期間停用按鈕，避免重複送出 */
+async function busy(btn, fn) {
+  if (btn) btn.disabled = true;
+  try { await fn(); } catch (e) {} finally { if (btn) btn.disabled = false; }
+}
+async function load() { S = await call('bootstrap'); render(); }
+
+function showLogin() {
+  S = null; tab = '';
+  $('#app').innerHTML = `<form id="login" class="card"><h2>宥勳數學</h2><div class="mute">課程管理系統</div>
+    <label>帳號<input name="username" autocomplete="username" required></label>
+    <label>密碼<input name="password" type="password" autocomplete="current-password" required></label>
+    <div class="row"><button class="primary">登入</button></div></form>`;
+  $('#login').onsubmit = e => {
+    e.preventDefault();
+    busy(e.submitter, async () => {
+      setToken((await call('login', Object.fromEntries(new FormData(e.target)))).token);
+      await load();
+    });
+  };
+}
+
+const TABS = {
+  admin:   ['上課時間','帳號','師生配對','課堂紀錄','學費','設定'],
+  teacher: ['上課時間','課堂紀錄'],
+  student: ['上課時間','課堂紀錄'],
+  parent:  ['上課時間','課堂紀錄','學費']
+};
+
+function render() {
+  const tabs = TABS[S.me.role];
+  if (!tabs.includes(tab)) tab = tabs[0];
+  $('#app').innerHTML = `<header><b>${esc(S.orgName)}</b><span>${esc(S.me.name)}（${ROLE[S.me.role]}）</span>
+    <button id="pw">改密碼</button><button id="out">登出</button></header>
+    <nav>${tabs.map(t => `<button class="${t === tab ? 'on' : ''}" data-tab="${t}">${t}</button>`).join('')}</nav>
+    <main></main>`;
+  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
+  $('#out').onclick = () => call('logout').then(() => { setToken(''); showLogin(); });
+  $('#pw').onclick = passwordForm;
+  ({'上課時間':viewSchedule, '帳號':viewUsers, '師生配對':viewPairings, '課堂紀錄':viewLessons, '學費':viewBills, '設定':viewSettings})[tab]($('main'));
+}
+
+/* ---------- 共用表單 ---------- */
+function field(f) {
+  const v = f.value ?? '';
+  if (f.type === 'select') return `<label>${f.label}<select name="${f.name}" ${f.disabled ? 'disabled' : ''}>${f.options.map(([k, t]) => `<option value="${esc(k)}" ${k === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+  if (f.type === 'textarea') return `<label>${f.label}<textarea name="${f.name}">${esc(v)}</textarea></label>`;
+  if (f.type === 'checkbox') return `<label><input type="checkbox" name="${f.name}" ${v ? 'checked' : ''}> ${f.label}</label>`;
+  return `<label>${f.label}<input name="${f.name}" type="${f.type || 'text'}" value="${esc(v)}" ${f.step ? `step="${f.step}"` : ''} ${f.disabled ? 'disabled' : ''}></label>`;
+}
+function form(title, fields, onSave) {
+  $('main').innerHTML = `<form class="card"><h3>${title}</h3>${fields.map(field).join('')}
+    <div class="row"><button class="primary">儲存</button><button type="button" id="cancel">取消</button></div></form>`;
+  $('#cancel').onclick = render;
+  $('main form').onsubmit = e => {
+    e.preventDefault();
+    const data = {};
+    fields.forEach(f => { const el = e.target.elements[f.name]; data[f.name] = f.type === 'checkbox' ? el.checked : el.value; });
+    busy(e.submitter, async () => { await onSave(data); toast('已儲存'); await load(); });
+  };
+}
+function passwordForm() {
+  form('修改密碼', [{name:'oldPassword', label:'舊密碼', type:'password'}, {name:'newPassword', label:'新密碼（至少 8 字）', type:'password'}],
+    async d => setToken((await call('changePassword', d)).token));
+}
+function table(heads, rows) {
+  return `<div class="card scroll"><table><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr>${rows.join('') || `<tr><td colspan="${heads.length}" class="mute">目前沒有資料</td></tr>`}</table></div>`;
+}
+const byRole = r => S.users.filter(u => u.role === r && u.active).map(u => [u.id, `${u.name}（${u.username}）`]);
+
+/* ---------- 管理員 ---------- */
+function viewUsers(el) {
+  el.innerHTML = `<div class="row"><button class="primary" id="add">新增帳號</button><span class="mute">建議順序：家長 → 學生 → 教師</span></div><br>` +
+    table(['姓名','帳號','角色','Email','狀態',''], S.users.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.username)}</td><td>${ROLE[u.role]}</td><td>${esc(u.email)}</td><td>${u.active ? '啟用' : '停用'}</td><td><button data-id="${u.id}">編輯</button></td></tr>`));
+  const edit = u => form(u ? '編輯帳號' : '新增帳號', [
+    {name:'username', label:'帳號', value:u?.username, disabled:!!u},
+    {name:'name', label:'姓名', value:u?.name},
+    {name:'role', label:'角色', type:'select', options:Object.entries(ROLE), value:u?.role || 'parent', disabled:!!u},
+    {name:'email', label:'Email（家長收學費單用）', type:'email', value:u?.email},
+    {name:'parentId', label:'所屬家長（僅學生需要）', type:'select', options:[['', '— 無 —'], ...byRole('parent')], value:u?.parentId},
+    {name:'password', label:u ? '重設密碼（不改請留空）' : '初始密碼（至少 8 字）', type:'password'},
+    {name:'active', label:'啟用帳號', type:'checkbox', value:u ? u.active : true}
+  ], d => call('saveUser', {...d, id:u?.id}));
+  $('#add').onclick = () => edit();
+  el.querySelectorAll('[data-id]').forEach(b => b.onclick = () => edit(S.users.find(u => u.id === b.dataset.id)));
+}
+
+function viewPairings(el) {
+  el.innerHTML = `<div class="row"><button class="primary" id="add">新增配對</button></div><br>` +
+    table(['教師','學生','科目','鐘點費','狀態',''], S.pairings.map(p => `<tr><td>${esc(p.teacherName)}</td><td>${esc(p.studentName)}</td><td>${esc(p.subject)}</td><td>${p.rate}</td><td>${p.active ? '進行中' : '停用'}</td><td><button data-id="${p.id}">編輯</button></td></tr>`));
+  const edit = p => form(p ? `編輯配對：${esc(p.teacherName)} → ${esc(p.studentName)}` : '新增配對', [
+    ...(p ? [] : [{name:'teacherId', label:'教師', type:'select', options:byRole('teacher')}, {name:'studentId', label:'學生', type:'select', options:byRole('student')}]),
+    {name:'subject', label:'科目', value:p?.subject},
+    {name:'rate', label:'鐘點費（元／小時）', type:'number', value:p?.rate},
+    {name:'active', label:'進行中', type:'checkbox', value:p ? p.active : true}
+  ], d => call('savePairing', {...d, id:p?.id}));
+  $('#add').onclick = () => edit();
+  el.querySelectorAll('[data-id]').forEach(b => b.onclick = () => edit(S.pairings.find(p => p.id === b.dataset.id)));
+}
+
+function viewSettings() {
+  const s = S.settings;
+  form('系統設定', [
+    {name:'orgName', label:'家教班名稱', value:s.orgName},
+    {name:'paymentInfo', label:'繳費方式（顯示於學費單）', type:'textarea', value:s.paymentInfo},
+    {name:'solutionFolderId', label:'解答資料夾 ID', value:s.solutionFolderId},
+    {name:'invoiceFolderId', label:'學費單存檔資料夾 ID', value:s.invoiceFolderId},
+    {name:'headerImageId', label:'Canva 抬頭圖的 Drive 檔案 ID（可留空）', value:s.headerImageId}
+  ], d => call('saveSettings', d));
+}
+
+/* ---------- 上課時間 ---------- */
+const WEEK = ['日','一','二','三','四','五','六'];
+const hoursOf = x => { const m = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3)); return Math.round((m(x.end) - m(x.start)) / 60 * 100) / 100; };
+function googleLink(x) {
+  const t = v => x.date.replace(/-/g, '') + 'T' + v.replace(':', '') + '00';
+  return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({action:'TEMPLATE',
+    text:`宥勳數學 ${x.subject}（${x.studentName}）`, dates:`${t(x.start)}/${t(x.end)}`, ctz:'Asia/Taipei', location:x.location});
+}
+
+function viewSchedule(el) {
+  const role = S.me.role, staff = role === 'admin' || role === 'teacher';
+  day = day || today();
+  month = month || day.slice(0, 7);
+  const [y, m] = month.split('-').map(Number);
+  const blanks = new Date(y, m - 1, 1).getDay(), days = new Date(y, m, 0).getDate();
+  const cells = Array.from({length:days}, (_, i) => {
+    const d = `${month}-${String(i + 1).padStart(2, '0')}`;
+    const list = S.schedules.filter(x => x.date === d);
+    return `<button data-day="${d}" class="${d === day ? 'sel' : d === today() ? 'today' : ''}">${i + 1}${list.slice(0, 2).map(x => `<span>${esc(x.start)}</span>`).join('')}${list.length > 2 ? `<small>+${list.length - 2}</small>` : ''}</button>`;
+  });
+  const items = S.schedules.filter(x => x.date === day).map(x => {
+    const done = S.lessons.some(l => l.pairingId === x.pairingId && l.date === x.date);
+    return `<div class="card"><b>${esc(x.start)}–${esc(x.end)}　${esc(x.subject)}</b>
+      <div class="mute">${esc(x.studentName)}／${esc(x.teacherName)} 老師${x.location ? '・' + esc(x.location) : ''}${done ? '・已登記上課紀錄' : ''}</div>
+      <div class="row"><a class="btn" target="_blank" rel="noopener" href="${esc(googleLink(x))}">加到我的 Google 日曆</a>
+      ${role === 'teacher' && !done && x.date <= today() ? `<button data-log="${x.id}">登記上課紀錄</button>` : ''}
+      ${staff ? `<button data-edit="${x.id}">改時間</button><button data-del="${x.id}">取消這堂</button><button data-del="${x.id}" data-following="1">取消這堂及之後</button>` : ''}</div></div>`;
+  });
+  el.innerHTML = (staff ? `<div class="row"><button class="primary" id="add">排課</button></div><br>` : '') +
+    `<div class="card"><div class="row" style="justify-content:space-between;margin:0 0 8px"><button id="prev" aria-label="上個月">‹</button><b>${y} 年 ${m} 月</b><button id="next" aria-label="下個月">›</button></div>
+     <div class="cal">${WEEK.map(w => `<div class="mute">${w}</div>`).join('')}${'<div></div>'.repeat(blanks)}${cells.join('')}</div></div>
+     <h3>${esc(day)}（${WEEK[new Date(day + 'T00:00').getDay()]}）</h3>${items.join('') || '<div class="card mute">這天沒有課</div>'}`;
+
+  const move = n => { const d = new Date(y, m - 1 + n, 1); month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; day = month + '-01'; render(); };
+  $('#prev').onclick = () => move(-1);
+  $('#next').onclick = () => move(1);
+  el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { day = b.dataset.day; render(); });
+  const byId = id => S.schedules.find(x => x.id === id);
+  if (staff) $('#add').onclick = () => scheduleForm();
+  el.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => scheduleForm(byId(b.dataset.edit)));
+  el.querySelectorAll('[data-log]').forEach(b => b.onclick = () => busy(b, () => {
+    const x = byId(b.dataset.log);
+    return lessonForm(null, {pairingId:x.pairingId, date:x.date, hours:hoursOf(x)});
+  }));
+  el.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '再按一次確認'; return; }
+    busy(b, async () => { await call('deleteSchedule', {id:b.dataset.del, following:!!b.dataset.following}); toast('已取消'); await load(); });
+  });
+}
+
+function scheduleForm(x) {
+  const pairs = S.pairings.filter(p => p.active);
+  if (!x && !pairs.length) return toast('目前沒有可排課的師生配對');
+  form(x ? `改時間：${esc(x.studentName)} ${esc(x.subject)}` : '排課', [
+    ...(x ? [] : [{name:'pairingId', label:'師生／科目', type:'select', options:pairs.map(p => [p.id, `${p.studentName}／${p.subject}（${p.teacherName}）`])}]),
+    {name:'date', label:'上課日期', type:'date', value:x?.date || day},
+    {name:'start', label:'開始時間', type:'time', value:x?.start || '19:00'},
+    {name:'end', label:'結束時間', type:'time', value:x?.end || '21:00'},
+    {name:'location', label:'地點或視訊連結（可留空）', value:x?.location},
+    ...(x ? [] : [{name:'weeks', label:'每週重複，共幾週（1 = 只排一次）', type:'number', value:1}])
+  ], async d => { await call('saveSchedule', {...d, id:x?.id}); day = d.date; month = day.slice(0, 7); });
+}
+
+/* ---------- 課堂紀錄 ---------- */
+function viewLessons(el) {
+  const role = S.me.role;
+  el.innerHTML = (role === 'teacher' ? `<div class="row"><button class="primary" id="add">登記今天的課</button></div><br>` : '') +
+    (S.lessons.map(l => `<div class="card"><b>${esc(l.date)}　${esc(l.subject)}</b>
+      <div class="mute">${esc(l.studentName)}／${esc(l.teacherName)} 老師・${l.hours} 小時・${esc(l.attendance)}${l.billed ? '・已列入學費單' : ''}</div>
+      <label>上課狀況</label><div class="pre">${esc(l.content) || '—'}</div>
+      <label>作業</label><div class="pre">${esc(l.homework) || '—'}</div>
+      <div class="row">
+        ${l.hasSolution ? `<button data-sol="${l.id}">下載解答：${esc(l.solutionName)}</button>` : ''}
+        ${role === 'student' ? `<button data-online>線上解題</button>` : ''}
+        ${role === 'teacher' ? `<button data-edit="${l.id}">編輯</button>` : ''}
+      </div></div>`).join('') || '<div class="card mute">目前沒有課堂紀錄</div>');
+
+  el.querySelectorAll('[data-sol]').forEach(b => b.onclick = () => busy(b, async () => saveFile(await call('getSolution', {lessonId:b.dataset.sol}))));
+  el.querySelectorAll('[data-online]').forEach(b => b.onclick = () => toast('線上解題功能即將推出'));
+  if (role !== 'teacher') return;
+  $('#add').onclick = e => busy(e.target, () => lessonForm());
+  el.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => busy(b, () => lessonForm(S.lessons.find(l => l.id === b.dataset.edit))));
+}
+
+async function lessonForm(l, preset) {
+  const pairs = S.pairings.filter(p => p.active);
+  if (!l && !pairs.length) return toast('管理員尚未指派學生給您');
+  const files = await call('listSolutions');
+  form(l ? `編輯：${esc(l.studentName)} ${esc(l.subject)}` : '登記課堂紀錄', [
+    ...(l ? [] : [{name:'pairingId', label:'學生／科目', type:'select', options:pairs.map(p => [p.id, `${p.studentName}／${p.subject}`]), value:preset?.pairingId}]),
+    {name:'date', label:'上課日期', type:'date', value:l?.date || preset?.date || today()},
+    {name:'hours', label:'時數', type:'number', step:'any', value:l?.hours || preset?.hours || 2},
+    {name:'attendance', label:'出席狀況（請假不收費，缺課照收）', type:'select', options:['出席','遲到','請假','缺課'].map(x => [x, x]), value:l?.attendance || '出席'},
+    {name:'content', label:'上課狀況', type:'textarea', value:l?.content},
+    {name:'homework', label:'作業內容', type:'textarea', value:l?.homework},
+    {name:'solutionFileId', label:'解答檔案', type:'select', options:[['', '— 無 —'], ...files.map(f => [f.id, f.name])], value:l?.solutionFileId},
+    {name:'solutionOpen', label:'開放學生與家長查看解答', type:'checkbox', value:l?.solutionOpen}
+  ], d => call('saveLesson', {...d, id:l?.id}));
+}
+
+function saveFile(f) {
+  const bytes = Uint8Array.from(atob(f.base64), c => c.charCodeAt(0));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes], {type:f.mime}));
+  a.download = f.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+/* ---------- 學費 ---------- */
+function viewBills(el) {
+  const admin = S.me.role === 'admin';
+  el.innerHTML = (admin ? `<div class="card"><label>結算月份<input type="month" id="month" value="${today().slice(0, 7)}"></label>
+      <div class="row"><button class="primary" id="gen">產生學費單</button><span class="mute">只會納入尚未開單的課堂</span></div></div>` : '') +
+    table(['月份','學生', ...(admin ? ['家長'] : []), '金額','狀態',''], S.bills.map(b => `<tr><td>${esc(b.month)}</td><td>${esc(b.studentName)}</td>${admin ? `<td>${esc(b.parentName) || '未設定'}</td>` : ''}<td>${b.total}</td><td>${esc(b.status)}</td><td>
+      <button data-a="billPdf" data-id="${b.id}">PDF</button>
+      ${admin ? `<button data-a="emailBill" data-id="${b.id}">寄給家長</button>
+        ${b.status !== '已繳費' ? `<button data-a="markPaid" data-id="${b.id}">標記已繳</button> <button data-a="voidBill" data-id="${b.id}">作廢</button>` : ''}` : ''}</td></tr>`));
+  if (admin) $('#gen').onclick = e => busy(e.target, async () => {
+    const r = await call('generateBills', {month:$('#month').value});
+    toast(`已產生 ${r.count} 張學費單`); await load();
+  });
+  el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
+    const a = b.dataset.a;
+    // Apps Script 的沙盒中以「再按一次」做確認，避免誤觸
+    if (a !== 'billPdf' && !b.dataset.sure) { b.dataset.sure = 1; b.textContent = '再按一次確認'; return; }
+    busy(b, async () => {
+      const r = await call(a, {id:b.dataset.id});
+      if (a === 'billPdf') return saveFile(r);
+      toast(a === 'emailBill' ? `已寄給 ${r.email}` : '完成'); await load();
+    });
+  });
+}
+
+token ? load().catch(() => showLogin()) : showLogin();
+</script>
+</body>
+</html>
